@@ -157,11 +157,11 @@ class CarInterface(CarInterfaceBase):
     if candidate == CAR.HYUNDAI_MUFASA:
       # Calibrated against GPS across 20-120 km/h (WHEEL_SPEEDS under-reads true speed by ~1.2%)
       ret.wheelSpeedFactor = 1.012
-      # Measured ~0.65-0.80s brake actuator lag and ~30-35% steady-state decel deficit on road tests
-      ret.longitudinalActuatorDelay = 0.65
+      # Measured ~0.80-0.90s brake actuator lag on road tests; stronger low-speed I-gain and smoother highway gain
+      ret.longitudinalActuatorDelay = 0.80
       ret.stopAccel = -2.5
-      ret.longitudinalTuning.kiBP = [0., 5., 35.]
-      ret.longitudinalTuning.kiV = [0.35, 0.25, 0.15]
+      ret.longitudinalTuning.kiBP = [0., 5., 15., 35.]
+      ret.longitudinalTuning.kiV = [0.45, 0.35, 0.25, 0.12]
 
     # Dashcam cars are missing a test route, or otherwise need validation
     # TODO: Optima Hybrid 2017 uses a different SCC12 checksum

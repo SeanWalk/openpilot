@@ -128,16 +128,16 @@ class TestHyundaiFingerprint(unittest.TestCase):
     assert CP.openpilotLongitudinalControl
     assert not CP.pcmCruise
     self.assertAlmostEqual(CP.wheelSpeedFactor, 1.012, places=5)
-    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.65, places=5)
+    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.80, places=5)
     self.assertAlmostEqual(CP.stopAccel, -2.5, places=5)
-    assert list(CP.longitudinalTuning.kiBP) == [0., 5., 35.]
-    for actual, expected in zip(CP.longitudinalTuning.kiV, [0.35, 0.25, 0.15], strict=True):
+    assert list(CP.longitudinalTuning.kiBP) == [0., 5., 15., 35.]
+    for actual, expected in zip(CP.longitudinalTuning.kiV, [0.45, 0.35, 0.25, 0.12], strict=True):
       self.assertAlmostEqual(actual, expected, places=5)
     assert CP_SP.safetyParam & HyundaiSafetyFlagsSP.CANCEL_BTN_RESUME
 
-    # Dynamic/Predictive tuning helper must preserve Mufasa's 0.65s actuator delay
+    # Dynamic/Predictive tuning helper must preserve Mufasa's 0.80s actuator delay
     get_longitudinal_tune(CP)
-    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.65, places=5)
+    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.80, places=5)
 
     # Stock longitudinal should not enable CANCEL_BTN_RESUME
     CP_STOCK = CarInterface.get_params(CAR.HYUNDAI_MUFASA, fingerprint, [], False, False, False)
