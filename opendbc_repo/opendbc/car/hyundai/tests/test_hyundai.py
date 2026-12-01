@@ -128,16 +128,21 @@ class TestHyundaiFingerprint(unittest.TestCase):
     assert CP.openpilotLongitudinalControl
     assert not CP.pcmCruise
     self.assertAlmostEqual(CP.wheelSpeedFactor, 1.012, places=5)
-    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.80, places=5)
+    self.assertAlmostEqual(CP.steerRatio, 15.2, places=5)
+    self.assertAlmostEqual(CP.steerActuatorDelay, 0.28, places=5)
+    self.assertAlmostEqual(CP.maxLateralAccel, 2.55, places=5)
+    self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 2.35, places=5)
+    self.assertAlmostEqual(CP.lateralTuning.torque.friction, 0.125, places=5)
+    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.55, places=5)
     self.assertAlmostEqual(CP.stopAccel, -2.5, places=5)
     assert list(CP.longitudinalTuning.kiBP) == [0., 5., 15., 35.]
-    for actual, expected in zip(CP.longitudinalTuning.kiV, [0.45, 0.35, 0.25, 0.12], strict=True):
+    for actual, expected in zip(CP.longitudinalTuning.kiV, [0.35, 0.30, 0.22, 0.12], strict=True):
       self.assertAlmostEqual(actual, expected, places=5)
     assert CP_SP.safetyParam & HyundaiSafetyFlagsSP.CANCEL_BTN_RESUME
 
-    # Dynamic/Predictive tuning helper must preserve Mufasa's 0.80s actuator delay
+    # Dynamic/Predictive tuning helper must preserve Mufasa's 0.55s actuator delay
     get_longitudinal_tune(CP)
-    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.80, places=5)
+    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.55, places=5)
 
     # Stock longitudinal should not enable CANCEL_BTN_RESUME
     CP_STOCK = CarInterface.get_params(CAR.HYUNDAI_MUFASA, fingerprint, [], False, False, False)
@@ -190,9 +195,11 @@ class TestHyundaiFingerprint(unittest.TestCase):
     ret = step(cruise_btn=Buttons.NONE)
     assert [(e.type, e.pressed) for e in ret.buttonEvents] == [(ButtonType.decelCruise, False)]
 
-    # Now engaged (ACC_REQ=1): O-button press disengages with cancel, and stays cancel on release even after ACC_REQ drops
+    # Now engaged (ACC_REQ=1): cruiseState.enabled stays False to prevent cruiseMismatch under !pcmCruise,
+    # while O-button still tracks ACC_REQ internally and disengages with cancel (staying cancel on release)
     ret = step(acc_req=1)
-    assert ret.cruiseState.available and ret.cruiseState.enabled
+    assert ret.cruiseState.available and not ret.cruiseState.enabled
+    assert CS.mufasa_v_cruise_set
     ret = step(cruise_btn=Buttons.CANCEL, acc_req=1)
     assert [(e.type, e.pressed) for e in ret.buttonEvents] == [(ButtonType.cancel, True)]
     ret = step(cruise_btn=Buttons.NONE, acc_req=0)

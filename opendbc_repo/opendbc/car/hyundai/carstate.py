@@ -318,15 +318,20 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
       ret.cruiseState.available = self.get_main_cruise(ret)
 
     if self.CP.carFingerprint == CAR.HYUNDAI_MUFASA and not self.CP.pcmCruise:
+      # Use TCS.ACC_REQ internally for O-button pause/resume state tracking, while keeping
+      # cruiseState.enabled False under openpilot longitudinal to avoid harmless cruiseMismatch events.
+      tcs_acc_active = ret.cruiseState.enabled
+      ret.cruiseState.enabled = False
+
       if not ret.cruiseState.available:
         self.mufasa_v_cruise_set = False
-      elif ret.cruiseState.enabled:
+      elif tcs_acc_active:
         self.mufasa_v_cruise_set = True
 
       for ev in ret.buttonEvents:
         if ev.type == ButtonType.cancel:
           if ev.pressed:
-            if ret.cruiseState.enabled:
+            if tcs_acc_active:
               self.mufasa_o_btn_type = ButtonType.cancel
             elif ret.cruiseState.available:
               self.mufasa_o_btn_type = ButtonType.accelCruise if self.mufasa_v_cruise_set else ButtonType.decelCruise
