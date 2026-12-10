@@ -1,16 +1,20 @@
 import unittest
 
-from opendbc.car import gen_empty_fingerprint
+from opendbc.can import CANPacker
+from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.structs import CarParams
-from opendbc.car.fw_versions import build_fw_dict
+from opendbc.car.fw_versions import build_fw_dict, match_fw_to_car
+from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
-from opendbc.car.hyundai.values import CAR, DATE_FW_ECUS, \
+from opendbc.car.hyundai.values import CAR, DBC, DATE_FW_ECUS, Buttons, \
                                          CANFD_FUZZY_WHITELIST, \
                                          PLATFORM_CODE_ECUS, HYUNDAI_VERSION_REQUEST_LONG, \
                                          HyundaiFlags, get_platform_codes, HyundaiSafetyFlags, \
                                          NON_SCC_CAR, match_fw_to_car_fuzzy
+from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import get_longitudinal_tune
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 from opendbc.car.hyundai.fingerprints import FW_VERSIONS
 from opendbc.testing import fuzzy_test
 
@@ -54,6 +58,28 @@ def cars_with(flags):
 
 
 class TestHyundaiFingerprint(unittest.TestCase):
+  def test_mufasa_firmware_match_without_eps(self):
+    car_fw = [
+      CarParams.CarFw(ecu=Ecu.fwdRadar, address=0x7d0, brand="hyundai",
+                      fwVersion=b'\xf1\x00NU2_ RDR -----      1.00 1.00 99110-MA300         '),
+      CarParams.CarFw(ecu=Ecu.fwdRadar, address=0x7d0, brand="hyundai",
+                      fwVersion=b'\xf1\x8b #\x07\x16'),
+      CarParams.CarFw(ecu=Ecu.combinationMeter, address=0x7c6, brand="hyundai", fwVersion=b'\xf1\x002C6'),
+      CarParams.CarFw(ecu=Ecu.fwdCamera, address=0x7c4, brand="hyundai",
+                      fwVersion=b'\xf1\x00NU2 MFC  AT EUR LHD 1.00 1.02 99211-MA300 230502'),
+      CarParams.CarFw(ecu=Ecu.hvac, address=0x7b3, brand="hyundai",
+                      fwVersion=b'\xf1\x00NU2\x00\x00\x0097255-MA000UNIT-HEATER CONTROL\x001.00.11NU2DATC(-)0.1\xaa\xaa\xaa\xaa\xaa'),
+    ]
+    _, matches = match_fw_to_car(car_fw, "", allow_fuzzy=False, log=False)
+    assert matches == {CAR.HYUNDAI_MUFASA}
+
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[CanBus(None, fingerprint).CAM] = [0x110]
+    CP = CarInterface.get_params(CAR.HYUNDAI_MUFASA, fingerprint, car_fw, False, False, False)
+    assert CP.pcmCruise
+    assert CP.flags & HyundaiFlags.CANFD
+    assert CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
+
   def test_feature_detection(self):
     # LKA steering
     for lka_steering in (True, False):
@@ -71,6 +97,99 @@ class TestHyundaiFingerprint(unittest.TestCase):
         fingerprint[1][RADAR_START_ADDR] = 8
       CP = CarInterface.get_params(CAR.HYUNDAI_SONATA, fingerprint, [], False, False, False)
       assert CP.radarUnavailable != radar
+
+  def test_mufasa_alternate_cruise_buttons_with_lka(self):
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[1][0x1aa] = 8  # CRUISE_BUTTONS_ALT on ECAN
+    fingerprint[2][0x110] = 8  # LKAS_ALT on camera CAN
+    CP = CarInterface.get_params(CAR.HYUNDAI_MUFASA, fingerprint, [], False, False, False)
+    CAN = CanBus(CP)
+    assert (CAN.ECAN, CAN.ACAN, CAN.CAM) == (1, 0, 2)
+    assert CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS
+    assert CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
+    assert CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_LKA_STEER_MSG
+    assert CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CANFD_ALT_BUTTONS
+    assert not CP.safetyConfigs[-1].safetyParam & HyundaiSafetyFlags.CAMERA_SCC
+    assert not CP.flags & HyundaiFlags.CANFD_LFA_SUPPRESS
+
+    # LFA suppression is enabled only when the camera block frame exists.
+    fingerprint[2][0x362] = 32
+    CP_WITH_SUPPRESS = CarInterface.get_params(CAR.HYUNDAI_MUFASA, fingerprint, [], False, False, False)
+    assert CP_WITH_SUPPRESS.flags & HyundaiFlags.CANFD_LFA_SUPPRESS
+    assert not CP_WITH_SUPPRESS.flags & (HyundaiFlags.HYBRID | HyundaiFlags.CLUSTER_GEARS)
+
+  def test_mufasa_tuning_and_carstate(self):
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[0][0x1aa] = 8  # CRUISE_BUTTONS_ALT on ECAN (LFA steering)
+    CP = CarInterface.get_params(CAR.HYUNDAI_MUFASA, fingerprint, [], True, False, False)
+    CP_SP = CarInterface.get_params_sp(CP, CAR.HYUNDAI_MUFASA, fingerprint, [], True, False, False)
+    CP_SP.flags |= HyundaiFlagsSP.LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE.value
+
+    assert CP.openpilotLongitudinalControl
+    assert not CP.pcmCruise
+    self.assertAlmostEqual(CP.wheelSpeedFactor, 1.012, places=5)
+    self.assertAlmostEqual(CP.steerRatio, 15.2, places=5)
+    self.assertAlmostEqual(CP.steerActuatorDelay, 0.10, places=5)
+    self.assertAlmostEqual(CP.maxLateralAccel, 2.55, places=5)
+    self.assertAlmostEqual(CP.lateralTuning.torque.latAccelFactor, 2.50, places=5)
+    self.assertAlmostEqual(CP.lateralTuning.torque.friction, 0.10, places=5)
+    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.55, places=5)
+    self.assertAlmostEqual(CP.stopAccel, -2.5, places=5)
+    assert list(CP.longitudinalTuning.kiBP) == [0., 5., 15., 35.]
+    for actual, expected in zip(CP.longitudinalTuning.kiV, [0.35, 0.30, 0.22, 0.12], strict=True):
+      self.assertAlmostEqual(actual, expected, places=5)
+
+    # Dynamic/Predictive tuning helper must preserve Mufasa's 0.55s actuator delay
+    get_longitudinal_tune(CP)
+    self.assertAlmostEqual(CP.longitudinalActuatorDelay, 0.55, places=5)
+
+    # Test Mufasa vEgoCluster, standard button parsing, and cruiseMismatch suppression under !pcmCruise
+    CS = CarState(CP, CP_SP)
+    parsers = CS.get_can_parsers(CP, CP_SP)
+    packer = CANPacker(DBC[CAR.HYUNDAI_MUFASA][Bus.pt])
+    ButtonType = structs.CarState.ButtonEvent.Type
+
+    t = 0
+    def step(cruise_btn=Buttons.NONE, main_btn=0, acc_req=0, cluster_kph=0):
+      nonlocal t
+      t += 10_000_000
+      msgs = [
+        packer.make_can_msg("TCS", 0, {"ACCEnable": 0, "ACC_REQ": acc_req}),
+        packer.make_can_msg("CRUISE_BUTTONS_ALT", 0, {
+          "CRUISE_BUTTONS": cruise_btn,
+          "ADAPTIVE_CRUISE_MAIN_BTN": main_btn,
+          "BYTE8": cluster_kph,
+        }),
+      ]
+      parsers[Bus.pt].update([(t, msgs)])
+      parsers[Bus.cam].update([(t, [])])
+      ret, _ = CS.update(parsers)
+      return ret
+
+    # Prime dynamic CANParser on frame 0, then verify 0x1AA BYTE8 -> vEgoCluster
+    step()
+    ret = step(cluster_kph=115)
+    assert not ret.cruiseState.available
+    self.assertAlmostEqual(ret.vEgoCluster * 3.6, 115.0, places=3)
+
+    # Press mainCruise -> enters standby (available=True, enabled=False)
+    ret = step(main_btn=1)
+    assert ret.cruiseState.available and not ret.cruiseState.enabled
+    step(main_btn=0)
+
+    # Standard button parsing: Buttons.CANCEL always emits cancel (no custom O-button resume remapping)
+    ret = step(cruise_btn=Buttons.CANCEL)
+    assert [(e.type, e.pressed) for e in ret.buttonEvents] == [(ButtonType.cancel, True)]
+    ret = step(cruise_btn=Buttons.NONE)
+    assert [(e.type, e.pressed) for e in ret.buttonEvents] == [(ButtonType.cancel, False)]
+
+    # Even when TCS.ACC_REQ=1, cruiseState.enabled stays False to prevent cruiseMismatch under !pcmCruise
+    ret = step(acc_req=1)
+    assert ret.cruiseState.available and not ret.cruiseState.enabled
+
+    # Press mainCruise again -> turns main cruise off
+    ret = step(main_btn=1, acc_req=0)
+    assert not ret.cruiseState.available
 
   def test_alternate_limits(self):
     # Alternate lateral control limits, for high torque cars, verify Panda safety mode flag is set
