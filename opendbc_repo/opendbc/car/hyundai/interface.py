@@ -58,6 +58,9 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= HyundaiFlags.CANFD_LKA_STEER_MSG.value
         if 0x110 in fingerprint[CAN.CAM]:
           ret.flags |= HyundaiFlags.CANFD_LKA_STEER_MSG_ALT.value
+        lfa_block_msg = 0x362 if ret.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT else 0x2a4
+        if lfa_block_msg in fingerprint[CAN.CAM]:
+          ret.flags |= HyundaiFlags.CANFD_LFA_SUPPRESS.value
       else:
         # no LKA steering
         if 0x1cf not in fingerprint[CAN.ECAN]:
@@ -150,6 +153,17 @@ class CarInterface(CarInterfaceBase):
 
     if candidate == CAR.KIA_OPTIMA_G4_FL:
       ret.steerActuatorDelay = 0.2
+
+    if candidate == CAR.HYUNDAI_MUFASA:
+      # Calibrated against GPS across 20-120 km/h (WHEEL_SPEEDS under-reads true speed by ~1.2%)
+      ret.wheelSpeedFactor = 1.012
+      # Use stock 0.10s hardware actuator delay so lagd cold-start (steerActuatorDelay + 0.2s) starts at 0.30s
+      ret.steerActuatorDelay = 0.10
+      # Road-test tuned for Dynamic/Off longitudinal tuning (without Predictive's 0.50 m/s^3 jerk clamp)
+      ret.longitudinalActuatorDelay = 0.55
+      ret.stopAccel = -2.5
+      ret.longitudinalTuning.kiBP = [0., 5., 15., 35.]
+      ret.longitudinalTuning.kiV = [0.35, 0.30, 0.22, 0.12]
 
     # Dashcam cars are missing a test route, or otherwise need validation
     # TODO: Optima Hybrid 2017 uses a different SCC12 checksum
